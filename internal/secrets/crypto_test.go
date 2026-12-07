@@ -12,6 +12,34 @@ import (
 	"github.com/r-pufky/hab/internal/store"
 )
 
+type failingReader struct {
+	err error
+}
+
+func (r failingReader) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+type shortThenFailReader struct {
+	remaining int
+	err       error
+}
+
+func (r *shortThenFailReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, r.err
+	}
+	n := min(len(p), r.remaining)
+	for i := range n {
+		p[i] = byte(i + 1)
+	}
+	r.remaining -= n
+	if r.remaining == 0 {
+		return n, r.err
+	}
+	return n, nil
+}
+
 func generateTestKey(t *testing.T) (*mlkem.DecapsulationKey1024, []byte) {
 	t.Helper()
 

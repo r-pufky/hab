@@ -160,9 +160,9 @@ func encryptSeed(auth string, seed []byte, gpgRecipient string, password []byte,
 
 	switch strings.ToLower(strings.TrimSpace(auth)) {
 	case "gpg":
-		return encryptGPG(seed, gpgRecipient)
+		return encryptGPG(seed, gpgRecipient, false, nil)
 	case "password":
-		return encryptPassword(seed, password, rng)
+		return encryptPass(seed, password, rng)
 	default:
 		return nil, fmt.Errorf("%w: %q", errUnsupportedSeedAuth, auth)
 	}
@@ -181,7 +181,7 @@ func decryptSeed(auth string, wrapped []byte, password []byte) ([]byte, error) {
 	case "gpg":
 		seed, err = decryptGPG(wrapped)
 	case "password":
-		seed, err = decryptPassword(wrapped, password)
+		seed, err = decryptPass(wrapped, password)
 	default:
 		return nil, fmt.Errorf("%w: %q", errUnsupportedSeedAuth, auth)
 	}
