@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -52,7 +53,7 @@ func derivePassKey(password, salt []byte) []byte {
 		argon2Time,
 		argon2Memory,
 		argon2Threads,
-		envelopeKeyLen,
+		envKeyLen,
 	)
 }
 
@@ -61,6 +62,10 @@ func derivePassKey(password, salt []byte) []byte {
 // nonce are cryptographically validated inside the sealed GCM blob to prevent
 // tampering.
 func encryptPass(plain, password []byte, rng io.Reader) ([]byte, error) {
+	if rng == nil {
+		rng = rand.Reader
+	}
+
 	if len(password) == 0 {
 		return nil, errPassEmpty
 	}
@@ -70,7 +75,7 @@ func encryptPass(plain, password []byte, rng io.Reader) ([]byte, error) {
 		return nil, fmt.Errorf("generate random salt: %w", err)
 	}
 
-	nonce := make([]byte, envelopeNonceLen)
+	nonce := make([]byte, envNonceLen)
 	if _, err := io.ReadFull(rng, nonce); err != nil {
 		return nil, fmt.Errorf("generate random nonce: %w", err)
 	}
@@ -106,7 +111,7 @@ func decryptPass(sealed, password []byte) ([]byte, error) {
 		return nil, errPassEmpty
 	}
 
-	minHeaderLen := argon2SaltLen + envelopeNonceLen
+	minHeaderLen := argon2SaltLen + envNonceLen
 	if len(sealed) < minHeaderLen {
 		return nil, fmt.Errorf("payload too short: got %d bytes, want at least %d", len(sealed), minHeaderLen)
 	}

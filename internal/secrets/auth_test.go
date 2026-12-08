@@ -11,13 +11,13 @@ import (
 	"testing"
 )
 
-type errReader struct {
+type failReader struct {
 	failAfter int
 	readCount int
 	err       error
 }
 
-func (r *errReader) Read(p []byte) (int, error) {
+func (r *failReader) Read(p []byte) (int, error) {
 	r.readCount++
 	if r.readCount > r.failAfter {
 		return 0, r.err
@@ -35,8 +35,8 @@ func TestDerivePassKey(t *testing.T) {
 	keyDiffPW := derivePassKey([]byte("passphrase-b"), salt)
 	keyDiffSalt := derivePassKey([]byte("passphrase-a"), []byte("fedcba9876543210"))
 
-	if len(key1) != envelopeKeyLen {
-		t.Fatalf("derivePassKey=%d, want %d", len(key1), envelopeKeyLen)
+	if len(key1) != envKeyLen {
+		t.Fatalf("derivePassKey=%d, want %d", len(key1), envKeyLen)
 	}
 	if !bytes.Equal(key1, key2) {
 		t.Fatal("derivePassKey is not deterministic for identical password and salt")
@@ -67,7 +67,7 @@ func TestEncryptPass(t *testing.T) {
 	})
 
 	t.Run("salt rng error", func(t *testing.T) {
-		rng := &errReader{failAfter: 0, err: wantErr}
+		rng := &failReader{failAfter: 0, err: wantErr}
 		_, err := encryptPass(plain, pass, rng)
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("encryptPass(salt rng fail) error=%v, want %v", err, wantErr)
@@ -75,7 +75,7 @@ func TestEncryptPass(t *testing.T) {
 	})
 
 	t.Run("nonce rng error", func(t *testing.T) {
-		rng := &errReader{failAfter: 1, err: wantErr}
+		rng := &failReader{failAfter: 1, err: wantErr}
 		_, err := encryptPass(plain, pass, rng)
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("encryptPass(nonce rng fail) error=%v, want %v", err, wantErr)
@@ -145,7 +145,7 @@ func TestDecryptPass(t *testing.T) {
 			gcmOverhead = gcm.Overhead()
 		}
 	}
-	minValidLen := argon2SaltLen + envelopeNonceLen + gcmOverhead
+	minValidLen := argon2SaltLen + envNonceLen + gcmOverhead
 
 	t.Run("empty password", func(t *testing.T) {
 		for _, badPass := range [][]byte{nil, {}} {
@@ -160,7 +160,7 @@ func TestDecryptPass(t *testing.T) {
 			"nil":               nil,
 			"empty":             {},
 			"shorter than salt": sealed[:max(0, argon2SaltLen-1)],
-			"header only":       sealed[:argon2SaltLen+envelopeNonceLen],
+			"header only":       sealed[:argon2SaltLen+envNonceLen],
 			"below gcm tag min": sealed[:minValidLen-1],
 		}
 
@@ -184,8 +184,8 @@ func TestDecryptPass(t *testing.T) {
 			"salt first byte":    0,
 			"salt last byte":     argon2SaltLen - 1,
 			"nonce first byte":   argon2SaltLen,
-			"nonce last byte":    argon2SaltLen + envelopeNonceLen - 1,
-			"ciphertext body":    argon2SaltLen + envelopeNonceLen,
+			"nonce last byte":    argon2SaltLen + envNonceLen - 1,
+			"ciphertext body":    argon2SaltLen + envNonceLen,
 			"gcm auth tag bytes": len(sealed) - 1,
 		}
 
