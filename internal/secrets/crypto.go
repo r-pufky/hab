@@ -15,6 +15,7 @@ import (
 	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/mlkem"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -37,14 +38,18 @@ var (
 	errInvalidEnvelope            = errors.New("invalid ML-KEM-1024 envelope")
 	errUnsupportedEnvelopeVersion = errors.New("unsupported ML-KEM-1024 envelope version")
 	errInvalidSeedSize            = errors.New("invalid ML-KEM-1024 seed size")
-	errUnsupportedSeedAuth        = errors.New("unsupported seed auth")
 )
 
 // generateSeed returns a seed of mlkem.SeedSize from RNG.
 func generateSeed(rng io.Reader) ([]byte, error) {
+	if rng == nil {
+		rng = rand.Reader
+	}
+
 	seed := make([]byte, mlkem.SeedSize)
 	if _, err := io.ReadFull(rng, seed); err != nil {
-		return nil, fmt.Errorf("generated seed: %w", err)
+		clear(seed)
+		return nil, fmt.Errorf("generate seed: %w", err)
 	}
 	return seed, nil
 }
@@ -165,4 +170,13 @@ func decryptMLKEM1024(envelope []byte, dk *mlkem.DecapsulationKey1024) ([]byte, 
 		return nil, fmt.Errorf("decrypt envelope payload: %w", err)
 	}
 	return plain, nil
+}
+
+// isEncrypted reports whether data begins with the hab ML-KEM-1024 envelope
+// header and supported version byte.
+func isEncrypted(data []byte) bool {
+	if len(data) < envHeaderLen {
+		return false
+	}
+	return string(data[:len(envHeader)]) == envHeader && data[len(envHeader)] == envVersion
 }

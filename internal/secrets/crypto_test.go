@@ -207,3 +207,94 @@ func TestDecryptMLKEM1024Errors(t *testing.T) {
 		}
 	})
 }
+
+func TestIsEncrypted(t *testing.T) {
+	dk, _ := generateTestKey(t)
+	ek := dk.EncapsulationKey()
+
+	validEnvelope, err := encryptMLKEM1024([]byte("test-token: secret-value"), ek, rand.Reader)
+	if err != nil {
+		t.Fatalf("encryptMLKEM1024: %v", err)
+	}
+
+	// Build a slice of exact envHeaderLen with valid header and version byte.
+	exactHeaderBuf := make([]byte, envHeaderLen)
+	copy(exactHeaderBuf, envHeader)
+	exactHeaderBuf[len(envHeader)] = envVersion
+
+	// Build a slice of exact envHeaderLen with valid header and wrong version byte.
+	wrongVersionBuf := make([]byte, envHeaderLen)
+	copy(wrongVersionBuf, envHeader)
+	wrongVersionBuf[len(envHeader)] = envVersion + 1
+
+	// Build a slice of exact envHeaderLen with wrong header and valid version byte.
+	wrongHeaderBuf := make([]byte, envHeaderLen)
+	copy(wrongHeaderBuf, "hab/mlkem768-aes256gcm/01")
+	wrongHeaderBuf[len(envHeader)] = envVersion
+
+	// Build a slice one byte shorter than envHeaderLen with valid header and version.
+	shortWithVersion := make([]byte, envHeaderLen-1)
+	copy(shortWithVersion, envHeader)
+	shortWithVersion[len(envHeader)] = envVersion
+
+	tests := []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{
+			name: "nil slice",
+			data: nil,
+			want: false,
+		},
+		{
+			name: "empty slice",
+			data: []byte{},
+			want: false,
+		},
+		{
+			name: "header and version only but shorter than envHeaderLen",
+			data: append([]byte(envHeader), envVersion),
+			want: false,
+		},
+		{
+			name: "one byte below envHeaderLen with valid header and version",
+			data: shortWithVersion,
+			want: false,
+		},
+		{
+			name: "exact envHeaderLen with wrong header",
+			data: wrongHeaderBuf,
+			want: false,
+		},
+		{
+			name: "exact envHeaderLen with wrong version",
+			data: wrongVersionBuf,
+			want: false,
+		},
+		{
+			name: "exact envHeaderLen with matching header and version",
+			data: exactHeaderBuf,
+			want: true,
+		},
+		{
+			name: "real encrypted ML-KEM-1024 full envelope",
+			data: validEnvelope,
+			want: true,
+		},
+		{
+			name: "plaintext input",
+			data: []byte("plain-unencrypted-token-payload-with-extra-padding"),
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := isEncrypted(tc.data)
+			if got != tc.want {
+				t.Errorf("isEncrypted(%q)=%v, want %v", tc.data, got, tc.want)
+			}
+		})
+	}
+}

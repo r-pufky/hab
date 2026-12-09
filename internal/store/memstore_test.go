@@ -132,6 +132,94 @@ func TestMemStoreWriteAtomic(t *testing.T) {
 	}
 }
 
+func TestMemStoreRename(t *testing.T) {
+	s := NewMemStore()
+	dir := filepath.Join("/mem", "hab")
+	src := filepath.Join(dir, "seed.enc.tmp")
+	dst := filepath.Join(dir, "seed.enc")
+	missing := filepath.Join(dir, "missing.enc.tmp")
+
+	// Missing source returns fs.ErrNotExist with PathError{Op: "rename"}.
+	err := s.Rename(missing, dst)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("\nGot: %v, Want: fs.ErrNotExist\n", err)
+	}
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "rename" || pathErr.Path != missing {
+		t.Fatalf("\nGot: %+v, Want: op=rename path=%q\n", pathErr, missing)
+	}
+
+	// Valid rename moves file content and mode, and removes source entry.
+	s.SetFile(src, []byte("rotated-seed-bytes"), 0o640)
+	if err := s.Rename(src, dst); err != nil {
+		t.Fatalf("\nRename(src, dst) err: %v\n", err)
+	}
+	if s.HasFile(src) {
+		t.Fatal("HasFile(src)=true after Rename, want false")
+	}
+	if _, ok := s.modes[src]; ok {
+		t.Fatal("modes entry for src still present after Rename")
+	}
+	got, err := s.ReadFile(dst)
+	if err != nil {
+		t.Fatalf("\nReadFile(dst) err: %v\n", err)
+	}
+	if string(got) != "rotated-seed-bytes" {
+		t.Fatalf("\nGot: %q, Want: rotated-seed-bytes\n", got)
+	}
+	if gotMode, wantMode := s.modes[dst], os.FileMode(0o640); gotMode != wantMode {
+		t.Fatalf("\nGot mode: %v, Want mode: %v\n", gotMode, wantMode)
+	}
+
+	// Overwriting an existing destination replaces content and mode.
+	s.SetFile(src, []byte("newer-seed-bytes"), 0o600)
+	if err := s.Rename(src, dst); err != nil {
+		t.Fatalf("\nRename overwrite err: %v\n", err)
+	}
+	if s.HasFile(src) {
+		t.Fatal("HasFile(src)=true after overwrite Rename, want false")
+	}
+	got, err = s.ReadFile(dst)
+	if err != nil || string(got) != "newer-seed-bytes" {
+		t.Fatalf("\nGot: (%q, %v), Want: newer-seed-bytes\n", got, err)
+	}
+	if gotMode, wantMode := s.modes[dst], os.FileMode(0o600); gotMode != wantMode {
+		t.Fatalf("\nGot overwrite mode: %v, Want mode: %v\n", gotMode, wantMode)
+	}
+
+	// Self-rename on existing file is a no-op that preserves data and mode.
+	if err := s.Rename(dst, dst); err != nil {
+		t.Fatalf("\nSelf-rename err: %v\n", err)
+	}
+	got, err = s.ReadFile(dst)
+	if err != nil || string(got) != "newer-seed-bytes" {
+		t.Fatalf("\nAfter self-rename got: (%q, %v), Want: newer-seed-bytes\n", got, err)
+	}
+	if gotMode, wantMode := s.modes[dst], os.FileMode(0o600); gotMode != wantMode {
+		t.Fatalf("\nAfter self-rename mode: %v, Want mode: %v\n", gotMode, wantMode)
+	}
+
+	// Self-rename on missing path returns fs.ErrNotExist.
+	if err := s.Rename(missing, missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("\nSelf-rename missing got: %v, Want: fs.ErrNotExist\n", err)
+	}
+
+	// Rename failure fault injection leaves files and modes untouched.
+	s.SetFile(src, []byte("before-fail"), 0o640)
+	wantErr := errors.New("rename failure")
+	s.renameErr = wantErr
+	if err := s.Rename(src, dst); !errors.Is(err, wantErr) {
+		t.Fatalf("\nGot: %v, Want: %v\n", err, wantErr)
+	}
+	if !s.HasFile(src) {
+		t.Fatal("HasFile(src)=false after failed Rename, want true")
+	}
+	got, err = s.ReadFile(dst)
+	if err != nil || string(got) != "newer-seed-bytes" {
+		t.Fatalf("\nAfter failed Rename dst got: (%q, %v), Want: newer-seed-bytes\n", got, err)
+	}
+}
+
 func TestMemStoreRemove(t *testing.T) {
 	s := NewMemStore()
 	path := filepath.Join("/mem", "hab", "secrets.toml")

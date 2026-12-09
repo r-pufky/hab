@@ -11,7 +11,7 @@ import (
 // WriteAtomic is the only non-transparent call to os. Filepath cannot be
 // mocked without monkey patching. Use tempDir.
 func TestOSStoreWriteAtomic(t *testing.T) {
-	store := OSStore{}
+	store := &OSStore{}
 	dir := t.TempDir()
 	target := filepath.Join(dir, "secrets.toml")
 	content := []byte("[proxmox]\nendpoint = \"https://hv1.internal:8006\"\n")
@@ -51,7 +51,7 @@ func TestOSStoreWriteAtomic(t *testing.T) {
 		t.Fatalf("after overwrite: got=%q, err=%v", gotUpdated, err)
 	}
 
-	tmpMatches, err := store.Glob(filepath.Join(dir, ".pve-ctl-*.tmp"))
+	tmpMatches, err := store.Glob(filepath.Join(dir, ".hab-*.tmp"))
 	if err != nil {
 		t.Fatalf("OSStore.Glob: %v", err)
 	}

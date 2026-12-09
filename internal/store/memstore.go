@@ -1,4 +1,4 @@
-// In-memory implementation of store interface.
+// In-memory implementation of store interface. For testing use only.
 
 package store
 
@@ -26,13 +26,14 @@ func (m memFileInfo) Sys() any           { return nil }
 
 // MemStore implements Store for in-memory.
 type MemStore struct {
-	mu       sync.RWMutex
-	files    map[string][]byte
-	modes    map[string]os.FileMode
-	statErr  map[string]error
-	writeErr error
-	remErr   error
-	globErr  error
+	mu        sync.RWMutex
+	files     map[string][]byte
+	modes     map[string]os.FileMode
+	statErr   map[string]error
+	writeErr  error
+	renameErr error
+	remErr    error
+	globErr   error
 }
 
 func NewMemStore() *MemStore {
@@ -94,6 +95,39 @@ func (s *MemStore) Remove(path string) error {
 	}
 	delete(s.files, path)
 	delete(s.modes, path)
+	return nil
+}
+
+// Rename renames (moves) oldPath to newPath. If newPath already exists
+// and is not a directory, Rename replaces it.
+func (s *MemStore) Rename(oldPath, newPath string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.renameErr != nil {
+		return s.renameErr
+	}
+
+	if oldPath == newPath {
+		if _, ok := s.files[oldPath]; !ok {
+			return &fs.PathError{Op: "rename", Path: oldPath, Err: fs.ErrNotExist}
+		}
+		return nil
+	}
+
+	data, ok := s.files[oldPath]
+	if !ok {
+		return &fs.PathError{Op: "rename", Path: oldPath, Err: fs.ErrNotExist}
+	}
+
+	mode := s.modes[oldPath]
+	s.files[newPath] = data
+	if mode != 0 {
+		s.modes[newPath] = mode
+	} else {
+		delete(s.modes, newPath)
+	}
+	delete(s.files, oldPath)
+	delete(s.modes, oldPath)
 	return nil
 }
 
