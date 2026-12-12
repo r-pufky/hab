@@ -180,3 +180,108 @@ func TestSecretsManager_Load(t *testing.T) {
 		}
 	})
 }
+
+func TestSecretsManager_ChangePassword(t *testing.T) {
+	t.Run("success rotates password and salt", func(t *testing.T) {
+		oldPass := []byte("old-password-12345")
+		newPass := []byte("new-password-67890")
+
+		step := 0 // Tracks prompt test user input returns.
+		sm, store := newTestSecretsManager(t, "", func(string) ([]byte, error) {
+			step++
+			if step == 1 {
+				return oldPass, nil
+			}
+			return newPass, nil
+		})
+
+		rawTOML := []byte("api_key = \"rotate-me-123\"\n")
+		_ = store.WriteAtomic(sm.SecretFile, rawTOML, 0640)
+		if err := sm.cm.EncryptFileInPlace(sm.SecretFile, oldPass); err != nil {
+			t.Fatalf("setup encrypt failed: %v", err)
+		}
+		beforeBytes, _ := store.ReadFile(sm.SecretFile)
+
+		if err := sm.ChangePassword(); err != nil {
+			t.Fatalf("ChangePassword failed: %v", err)
+		}
+
+		// Ciphertext/salt must change and permissions must be preserved.
+		afterBytes, _ := store.ReadFile(sm.SecretFile)
+		if bytes.Equal(beforeBytes, afterBytes) {
+			t.Fatalf("expected new ciphertext and salt after password rotation")
+		}
+		_, perm, _ := store.Stat(sm.SecretFile)
+		if perm != 0640 {
+			t.Fatalf("got perm %v, want 0640", perm)
+		}
+
+		// Old password must no longer decrypt.
+		if _, err := sm.cm.DecryptFile(sm.SecretFile, oldPass); err == nil {
+			t.Fatalf("expected old password to fail after rotation")
+		}
+
+		// New password must decrypt cleanly via Load().
+		step = 1
+		secrets, err := sm.Load()
+		if err != nil {
+			t.Fatalf("Load with new password failed: %v", err)
+		}
+		if secrets["api_key"] != "rotate-me-123" {
+			t.Fatalf("got api_key=%v, want rotate-me-123", secrets["api_key"])
+		}
+	})
+
+	t.Run("unencrypted file rejected", func(t *testing.T) {
+		sm, store := newTestSecretsManager(t, "", nil)
+		_ = store.WriteAtomic(sm.SecretFile, []byte("plain = true\n"), 0600)
+
+		if err := sm.ChangePassword(); err == nil {
+			t.Fatalf("expected error when rotating password on unencrypted file")
+		}
+	})
+
+	t.Run("wrong old password preserves original", func(t *testing.T) {
+		realOld := []byte("real-old-password-123")
+		sm, store := newTestSecretsManager(t, "", func(string) ([]byte, error) {
+			return []byte("wrong-old-password-999"), nil
+		})
+
+		_ = store.WriteAtomic(sm.SecretFile, []byte("k = \"v\"\n"), 0600)
+		_ = sm.cm.EncryptFileInPlace(sm.SecretFile, realOld)
+		beforeBytes, _ := store.ReadFile(sm.SecretFile)
+
+		if err := sm.ChangePassword(); err == nil {
+			t.Fatalf("expected error on wrong current password")
+		}
+		afterBytes, _ := store.ReadFile(sm.SecretFile)
+		if !bytes.Equal(beforeBytes, afterBytes) {
+			t.Fatalf("expected original file to remain untouched on failure")
+		}
+	})
+
+	t.Run("weak new password preserves original", func(t *testing.T) {
+		oldPass := []byte("valid-old-password-123")
+		step := 0
+		sm, store := newTestSecretsManager(t, "", func(string) ([]byte, error) {
+			step++
+			if step == 1 {
+				return oldPass, nil
+			}
+			return []byte("short"), nil
+		})
+		sm.cm.Policy = DefaultPasswordPolicy()
+
+		_ = store.WriteAtomic(sm.SecretFile, []byte("k = \"v\"\n"), 0600)
+		_ = sm.cm.EncryptFileInPlace(sm.SecretFile, oldPass)
+		beforeBytes, _ := store.ReadFile(sm.SecretFile)
+
+		if err := sm.ChangePassword(); !errors.Is(err, ErrPassLength) {
+			t.Fatalf("expected ErrPasswordTooShort, got %v", err)
+		}
+		afterBytes, _ := store.ReadFile(sm.SecretFile)
+		if !bytes.Equal(beforeBytes, afterBytes) {
+			t.Fatalf("expected original file to remain untouched when new password is invalid")
+		}
+	})
+}

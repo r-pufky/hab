@@ -94,3 +94,45 @@ func (s *SecretsManager) Load() (map[string]any, error) {
 
 	return secrets, nil
 }
+
+// ChangePassword prompts for the current and new passwords, decrypts file in
+// memory and re-encrypts with a fresh salt and nonce, atomically replacing the
+// file.
+func (s *SecretsManager) ChangePassword() error {
+	encrypted, err := s.cm.IsEncrypted(s.SecretFile)
+	if err != nil {
+		return err
+	}
+	if !encrypted {
+		return fmt.Errorf("%s: not encrypted, cannot change password", s.SecretFile)
+	}
+
+	_, perm, err := s.Store.Stat(s.SecretFile)
+	if err != nil {
+		return err
+	}
+
+	var oldPW, newPW, plaintext []byte
+	defer func() {
+		clear(oldPW)
+		clear(newPW)
+		clear(plaintext)
+	}()
+
+	if oldPW, err = s.prompt.ReadPassword(false); err != nil {
+		return err
+	}
+	if plaintext, err = s.cm.DecryptFile(s.SecretFile, oldPW); err != nil {
+		return err
+	}
+	if newPW, err = s.prompt.ReadPassword(true); err != nil {
+		return err
+	}
+
+	newEncrypted, err := s.cm.EncryptBytes(plaintext, newPW)
+	if err != nil {
+		return err
+	}
+
+	return s.Store.WriteAtomic(s.SecretFile, newEncrypted, perm)
+}

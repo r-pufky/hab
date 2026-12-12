@@ -211,6 +211,42 @@ func (cm *CipherManager) IsEncrypted(filePath string) (bool, error) {
 		prefix[len(magicHeader)] == version, nil
 }
 
+// EncryptBytes validates password against PasswordPolicy, derives an
+// encryption key with Argon2id + AES-256-GCM (with AAD). The caller retains
+// ownership of password and plaintext and should clear() them when finished.
+func (cm *CipherManager) EncryptBytes(plaintext, password []byte) ([]byte, error) {
+	if err := ValidatePassword(password, cm.Policy); err != nil {
+		return nil, err
+	}
+
+	salt := make([]byte, saltSize)
+	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, nonceSize)
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, err
+	}
+
+	aad := buildAAD(cm.Params, salt, nonce)
+
+	key := argon2.IDKey(password, salt, cm.Params.Time, cm.Params.Memory, cm.Params.Threads, keySize)
+	defer clear(key) // Clear derived 256-bit key after encryption.
+
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+
+	output := make([]byte, len(aad), len(aad)+len(plaintext)+gcm.Overhead())
+	copy(output, aad)
+	return gcm.Seal(output, nonce, plaintext, aad), nil
+}
+
 // EncryptFileInPlace encrypts filePath using Argon2id + AES-256-GCM (with AAD)
 // and replaces it atomically. The caller retains ownership of password and
 // should clear(password) when finished.
@@ -221,10 +257,6 @@ func (cm *CipherManager) EncryptFileInPlace(filePath string, password []byte) er
 	}
 	if encrypted {
 		return ErrDoubleEncryption
-	}
-
-	if err := ValidatePassword(password, cm.Policy); err != nil {
-		return err
 	}
 
 	_, perm, err := cm.Store.Stat(filePath)
@@ -238,32 +270,10 @@ func (cm *CipherManager) EncryptFileInPlace(filePath string, password []byte) er
 	}
 	defer clear(plaintext) // Clear plaintext buffer after encryption.
 
-	salt := make([]byte, saltSize)
-	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
-		return err
-	}
-	nonce := make([]byte, nonceSize)
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return err
-	}
-
-	aad := buildAAD(cm.Params, salt, nonce)
-
-	key := argon2.IDKey(password, salt, cm.Params.Time, cm.Params.Memory, cm.Params.Threads, keySize)
-	defer clear(key) // Clear derived 256-bit key after encryption.
-
-	block, err := aes.NewCipher(key)
+	output, err := cm.EncryptBytes(plaintext, password)
 	if err != nil {
 		return err
 	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return err
-	}
-
-	output := make([]byte, len(aad), len(aad)+len(plaintext)+gcm.Overhead())
-	copy(output, aad)
-	output = gcm.Seal(output, nonce, plaintext, aad)
 
 	return cm.Store.WriteAtomic(filePath, output, perm)
 }
