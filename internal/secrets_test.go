@@ -238,8 +238,8 @@ func TestSecretsManager_ChangePassword(t *testing.T) {
 		sm, store := newTestSecretsManager(t, "", nil)
 		_ = store.WriteAtomic(sm.SecretFile, []byte("plain = true\n"), 0600)
 
-		if err := sm.ChangePassword(); err == nil {
-			t.Fatalf("expected error when rotating password on unencrypted file")
+		if err := sm.ChangePassword(); !errors.Is(err, ErrNotEncrypted) {
+			t.Fatalf("expected ErrNotEncrypted, got %v", err)
 		}
 	})
 
@@ -284,6 +284,95 @@ func TestSecretsManager_ChangePassword(t *testing.T) {
 		afterBytes, _ := store.ReadFile(sm.SecretFile)
 		if !bytes.Equal(beforeBytes, afterBytes) {
 			t.Fatalf("expected original file to remain untouched when new password is invalid")
+		}
+	})
+}
+
+func TestSecretsManager_EncryptAndDecrypt(t *testing.T) {
+	t.Run("round trip encrypt and decrypt", func(t *testing.T) {
+		pass := []byte("round-trip-pass-12345")
+		prompted := 0
+		sm, store := newTestSecretsManager(t, "", func(string) ([]byte, error) {
+			prompted++
+			return pass, nil
+		})
+
+		original := []byte("api_key = \"secret-value\"\n")
+		_ = store.WriteAtomic(sm.SecretFile, original, 0600)
+
+		if err := sm.Encrypt(); err != nil {
+			t.Fatalf("Encrypt failed: %v", err)
+		}
+		if enc, _ := sm.cm.IsEncrypted(sm.SecretFile); !enc {
+			t.Fatalf("expected file to be encrypted")
+		}
+
+		if err := sm.Decrypt(); err != nil {
+			t.Fatalf("Decrypt failed: %v", err)
+		}
+		if enc, _ := sm.cm.IsEncrypted(sm.SecretFile); enc {
+			t.Fatalf("expected file to be decrypted")
+		}
+		if prompted != 3 {
+			t.Fatalf("expected 3 password prompts, got %d", prompted)
+		}
+
+		got, _ := store.ReadFile(sm.SecretFile)
+		if !bytes.Equal(got, original) {
+			t.Fatalf("got %q, want %q", got, original)
+		}
+	})
+
+	t.Run("encrypt already encrypted skips prompt", func(t *testing.T) {
+		pass := []byte("valid-pass-12345")
+		prompted := false
+		sm, store := newTestSecretsManager(t, "", func(string) ([]byte, error) {
+			prompted = true
+			return pass, nil
+		})
+
+		_ = store.WriteAtomic(sm.SecretFile, []byte("k = \"v\"\n"), 0600)
+		_ = sm.cm.EncryptFileInPlace(sm.SecretFile, pass)
+
+		if err := sm.Encrypt(); !errors.Is(err, ErrDoubleEncryption) {
+			t.Fatalf("expected ErrDoubleEncryption, got %v", err)
+		}
+		if prompted {
+			t.Fatalf("expected prompt not to run when file is already encrypted")
+		}
+	})
+
+	t.Run("decrypt unencrypted skips prompt", func(t *testing.T) {
+		prompted := false
+		sm, store := newTestSecretsManager(t, "", func(string) ([]byte, error) {
+			prompted = true
+			return []byte("some-pass-12345"), nil
+		})
+
+		_ = store.WriteAtomic(sm.SecretFile, []byte("k = \"v\"\n"), 0600)
+
+		if err := sm.Decrypt(); !errors.Is(err, ErrNotEncrypted) {
+			t.Fatalf("expected ErrNotEncrypted, got %v", err)
+		}
+		if prompted {
+			t.Fatalf("expected prompt not to run when file is unencrypted")
+		}
+	})
+
+	t.Run("prompt error propagates", func(t *testing.T) {
+		promptErr := errors.New("prompt aborted")
+		sm, store := newTestSecretsManager(t, "", func(string) ([]byte, error) {
+			return nil, promptErr
+		})
+
+		_ = store.WriteAtomic(sm.SecretFile, []byte("k = \"v\"\n"), 0600)
+		if err := sm.Encrypt(); !errors.Is(err, promptErr) {
+			t.Fatalf("Encrypt: expected %v, got %v", promptErr, err)
+		}
+
+		_ = sm.cm.EncryptFileInPlace(sm.SecretFile, []byte("seed-pass-12345"))
+		if err := sm.Decrypt(); !errors.Is(err, promptErr) {
+			t.Fatalf("Decrypt: expected %v, got %v", promptErr, err)
 		}
 	})
 }

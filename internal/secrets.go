@@ -106,7 +106,7 @@ func (s *SecretsManager) ChangePassword() error {
 		return err
 	}
 	if !encrypted {
-		return fmt.Errorf("%s: not encrypted, cannot change password", s.SecretFile)
+		return fmt.Errorf("%w: cannot change password: %s", ErrNotEncrypted, s.SecretFile)
 	}
 
 	_, perm, err := s.Store.Stat(s.SecretFile)
@@ -137,4 +137,42 @@ func (s *SecretsManager) ChangePassword() error {
 	}
 
 	return s.Store.WriteAtomic(s.SecretFile, newEncrypted, perm)
+}
+
+// Encrypt encrypts SecretFile in place after confirming password.
+func (s *SecretsManager) Encrypt() error {
+	encrypted, err := s.cm.IsEncrypted(s.SecretFile)
+	if err != nil {
+		return err
+	}
+	if encrypted {
+		return ErrDoubleEncryption
+	}
+
+	pw, err := s.prompt.ReadPassword(true)
+	if err != nil {
+		return err
+	}
+	defer clear(pw)
+
+	return s.cm.EncryptFileInPlace(s.SecretFile, pw)
+}
+
+// Decrypt decrypts SecretFile in place.
+func (s *SecretsManager) Decrypt() error {
+	encrypted, err := s.cm.IsEncrypted(s.SecretFile)
+	if err != nil {
+		return err
+	}
+	if !encrypted {
+		return fmt.Errorf("%w: %s", ErrNotEncrypted, s.SecretFile)
+	}
+
+	pw, err := s.prompt.ReadPassword(false)
+	if err != nil {
+		return err
+	}
+	defer clear(pw)
+
+	return s.cm.DecryptFileInPlace(s.SecretFile, pw)
 }
