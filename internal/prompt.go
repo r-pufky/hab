@@ -36,11 +36,11 @@ func defaultPrompt(prompt string) ([]byte, error) {
 }
 
 // NewPassword constructs a configured prompt.
-func NewPromptProvider() (*PromptProvider, error) {
+func NewPromptProvider() *PromptProvider {
 	p := &PromptProvider{
 		promptFn: defaultPrompt,
 	}
-	return p, nil
+	return p
 }
 
 // readPasswordWithLabel prompts for and returns a user-entered password. It

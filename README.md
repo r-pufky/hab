@@ -1,2 +1,2 @@
 # hab
-User friendly HomelAB configuration with minimal configuration.
+User friendly HomelAB with minimal configuration.

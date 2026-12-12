@@ -35,10 +35,12 @@ const (
 )
 
 var (
-	ErrPassLength  = errors.New("password too short")
-	ErrPassNumbers = errors.New("not enough numbers in password")
-	ErrPassSpecial = errors.New("not enough special characters in password")
-	ErrPassNormal  = errors.New("not enough normal characters in password")
+	ErrDoubleEncryption = errors.New("file already encrypted")
+	ErrNotEncrypted     = errors.New("file not encrypted")
+	ErrPassLength       = errors.New("password too short")
+	ErrPassNumbers      = errors.New("not enough numbers in password")
+	ErrPassSpecial      = errors.New("not enough special characters in password")
+	ErrPassNormal       = errors.New("not enough normal characters in password")
 )
 
 // PasswordPolicy defines the password policy to use for Argon2id.
@@ -118,8 +120,8 @@ type CipherManager struct {
 	Policy PasswordPolicy
 }
 
-// NewCipherManager creates a CipherManager using OSFileStore and
-// DefaultKDFParams if unspecified.
+// NewCipherManager creates a CipherManager using provided FileStore with
+// DefaultKDFParams, and DefaultPasswordPolicy if unspecified.
 func NewCipherManager(store FileStore) *CipherManager {
 	if store == nil {
 		store = OSFileStore{}
@@ -213,12 +215,16 @@ func (cm *CipherManager) IsEncrypted(filePath string) (bool, error) {
 // and replaces it atomically. The caller retains ownership of password and
 // should clear(password) when finished.
 func (cm *CipherManager) EncryptFileInPlace(filePath string, password []byte) error {
-	if err := ValidatePassword(password, cm.Policy); err != nil {
+	encrypted, err := cm.IsEncrypted(filePath)
+	if err != nil {
 		return err
 	}
+	if encrypted {
+		return ErrDoubleEncryption
+	}
 
-	if encrypted, err := cm.IsEncrypted(filePath); err == nil && encrypted {
-		return fmt.Errorf("file is already encrypted")
+	if err := ValidatePassword(password, cm.Policy); err != nil {
+		return err
 	}
 
 	_, perm, err := cm.Store.Stat(filePath)
@@ -262,30 +268,26 @@ func (cm *CipherManager) EncryptFileInPlace(filePath string, password []byte) er
 	return cm.Store.WriteAtomic(filePath, output, perm)
 }
 
-// DecryptFileInPlace verifies AAD integrity, decrypts filePath, and replaces
-// it atomically. The caller retains ownership of password and should
-// clear(password) when finished.
-func (cm *CipherManager) DecryptFileInPlace(filePath string, password []byte) error {
-	if err := ValidatePassword(password, cm.Policy); err != nil {
-		return err
-	}
-
+// DecryptFile verifies AAD integrity, decrypts and returns contents from
+// filePath. The caller retains ownership of password/returned plaintext and
+// should clear() when finished.
+func (cm *CipherManager) DecryptFile(filePath string, password []byte) ([]byte, error) {
 	encrypted, err := cm.IsEncrypted(filePath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !encrypted {
-		return fmt.Errorf("file is not in PQENC v1 format")
+		// Update to check multiple versions when more are added.
+		return nil, fmt.Errorf("%w: not in PQENC v1 format", ErrNotEncrypted)
 	}
 
-	_, perm, err := cm.Store.Stat(filePath)
-	if err != nil {
-		return err
+	if err := ValidatePassword(password, cm.Policy); err != nil {
+		return nil, err
 	}
 
 	data, err := cm.Store.ReadFile(filePath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	aad := data[:headerSize]
@@ -293,24 +295,41 @@ func (cm *CipherManager) DecryptFileInPlace(filePath string, password []byte) er
 
 	params, salt, nonce, err := parseHeader(aad)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	key := argon2.IDKey(password, salt, params.Time, params.Memory, params.Threads, keySize)
-	defer clear(key) // Clear derived 256-bit key after encryption.
+	defer clear(key) // Clear derived 256-bit key after decryption.
 
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	plaintext, err := gcm.Open(nil, nonce, ciphertext, aad)
 	if err != nil {
-		return fmt.Errorf("decryption or header authentication failed: %w", err)
+		return nil, fmt.Errorf("decryption or header authentication failed: %w", err)
+	}
+
+	return plaintext, nil
+}
+
+// DecryptFileInPlace verifies AAD integrity, decrypts filePath, and replaces
+// it atomically. The caller retains ownership of password and should
+// clear(password) when finished.
+func (cm *CipherManager) DecryptFileInPlace(filePath string, password []byte) error {
+	_, perm, err := cm.Store.Stat(filePath)
+	if err != nil {
+		return err
+	}
+
+	plaintext, err := cm.DecryptFile(filePath, password)
+	if err != nil {
+		return err
 	}
 	defer clear(plaintext) // Clear plaintext buffer after writing to store.
 
