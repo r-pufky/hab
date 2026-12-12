@@ -10,71 +10,164 @@ import (
 func fastTestParams() KDFParams {
 	return KDFParams{
 		Time:    1,
-		Memory:  64, // 64 KB
+		Memory:  64,
 		Threads: 1,
 	}
 }
 
-func TestPasswordLengthValidation(t *testing.T) {
-	store := NewMemFileStore()
-	cm := NewCipherManager(store)
-	cm.Params = fastTestParams()
+// loosePasswordPolicy uses minimal password policy for testing other components.
+func loosePasswordPolicy() PasswordPolicy {
+	return PasswordPolicy{
+		MinLen:     12,
+		MinNumbers: 0,
+		MinSpecial: 0,
+		MinNormal:  0,
+	}
+}
 
-	original := []byte("sensitive content for length validation")
+func TestValidatePassword(t *testing.T) {
+	defaultPolicy := DefaultPasswordPolicy()
 
-	invalidCases := []struct {
+	tests := []struct {
 		name     string
 		password []byte
+		policy   PasswordPolicy
+		wantErr  error
 	}{
-		{name: "nil_password", password: nil},
-		{name: "empty_slice", password: []byte{}},
-		{name: "single_byte", password: []byte("a")},
-		{name: "minimum_boundary", password: bytes.Repeat([]byte("x"), minPassLen-1)},
+		{
+			name:     "valid default policy",
+			password: []byte("correct-horse-battery-staple1"),
+			policy:   defaultPolicy,
+			wantErr:  nil,
+		},
+		{
+			name:     "valid exact minimum length and counts",
+			password: []byte("Abcdefghijk1"),
+			policy: PasswordPolicy{
+				MinLen:     12,
+				MinNumbers: 1,
+				MinSpecial: 0,
+				MinNormal:  11,
+			},
+			wantErr: nil,
+		},
+		{
+			name:     "valid multi-byte utf8 characters",
+			password: []byte("Pässwörd12345!"),
+			policy:   defaultPolicy,
+			wantErr:  nil,
+		},
+		{
+			name:     "valid all policy minimums set to zero with empty password",
+			password: []byte(""),
+			policy:   PasswordPolicy{},
+			wantErr:  nil,
+		},
+		{
+			name:     "valid nil password slice with zero policy",
+			password: nil,
+			policy:   PasswordPolicy{},
+			wantErr:  nil,
+		},
+		{
+			name:     "empty password fails length check under default policy",
+			password: []byte(""),
+			policy:   defaultPolicy,
+			wantErr:  ErrPassLength,
+		},
+		{
+			name:     "one byte shorter than min length",
+			password: []byte("Password123456!"),
+			policy:   defaultPolicy,
+			wantErr:  ErrPassLength,
+		},
+		{
+			name:     "missing required number",
+			password: []byte("correct-horse-battery-staple"),
+			policy:   defaultPolicy,
+			wantErr:  ErrPassNumbers,
+		},
+		{
+			name:     "fewer numbers than min numbers",
+			password: []byte("correct-horse-battery-staple1"),
+			policy: PasswordPolicy{
+				MinLen:     12,
+				MinNumbers: 2,
+				MinSpecial: 1,
+				MinNormal:  1,
+			},
+			wantErr: ErrPassNumbers,
+		},
+		{
+			name:     "missing required special character",
+			password: []byte("correcthorsebatterystaple1"),
+			policy:   defaultPolicy,
+			wantErr:  ErrPassSpecial,
+		},
+		{
+			name:     "fewer special characters than min special",
+			password: []byte("correcthorsebatterystaple1!"),
+			policy: PasswordPolicy{
+				MinLen:     12,
+				MinNumbers: 1,
+				MinSpecial: 2,
+				MinNormal:  1,
+			},
+			wantErr: ErrPassSpecial,
+		},
+		{
+			name: "invalid utf8 byte falls into default special branch",
+			password: []byte{
+				'A', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', '1', '2', '3', '4',
+				'5', 0xff, // invalid UTF-8 ➔ RuneError ➔ default branch (special).
+			},
+			policy:  defaultPolicy,
+			wantErr: nil,
+		},
+		{
+			name:     "missing required normal letter character",
+			password: []byte("1234567890!@#$%^"),
+			policy:   defaultPolicy,
+			wantErr:  ErrPassNormal,
+		},
+		{
+			name:     "fewer normal characters than min normal",
+			password: []byte("A1!456789012"),
+			policy: PasswordPolicy{
+				MinLen:     12,
+				MinNumbers: 1,
+				MinSpecial: 1,
+				MinNormal:  2,
+			},
+			wantErr: ErrPassNormal,
+		},
 	}
 
-	for _, tc := range invalidCases {
+	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			path := "/virtual/" + tc.name + ".txt"
-			_ = store.WriteAtomic(path, original, 0600)
-
-			if err := cm.EncryptFileInPlace(path, tc.password); !errors.Is(err, ErrPassLen) {
-				t.Fatalf("EncryptFileInPlace: expected ErrPassLen, got %v", err)
-			}
-			if err := cm.DecryptFileInPlace(path, tc.password); !errors.Is(err, ErrPassLen) {
-				t.Fatalf("DecryptFileInPlace: expected ErrPassLen, got %v", err)
+			err := ValidatePassword(tc.password, tc.policy)
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Fatalf("ValidatePassword() unexpected error: %v", err)
+				}
+				return
 			}
 
-			got, _ := store.ReadFile(path)
-			if !bytes.Equal(got, original) {
-				t.Fatalf("expected original file to remain untouched")
+			if err == nil {
+				t.Fatalf("ValidatePassword() expected error %v, got nil", tc.wantErr)
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ValidatePassword() error = %v, want %v", err, tc.wantErr)
 			}
 		})
 	}
-
-	t.Run("exact_sixteen_bytes_succeeds", func(t *testing.T) {
-		path := "/virtual/exact_16.txt"
-		_ = store.WriteAtomic(path, original, 0600)
-
-		exactPass := bytes.Repeat([]byte("k"), minPassLen)
-
-		if err := cm.EncryptFileInPlace(path, exactPass); err != nil {
-			t.Fatalf("expected 16-byte password to encrypt, got %v", err)
-		}
-		if err := cm.DecryptFileInPlace(path, exactPass); err != nil {
-			t.Fatalf("expected 16-byte password to decrypt, got %v", err)
-		}
-
-		got, _ := store.ReadFile(path)
-		if !bytes.Equal(got, original) {
-			t.Fatalf("mismatch after boundary round-trip: got %q, want %q", got, original)
-		}
-	})
 }
 
 func TestV1LifecycleAndTamperDetection(t *testing.T) {
 	store := NewMemFileStore()
 	cm := NewCipherManager(store)
 	cm.Params = fastTestParams()
+	cm.Policy = loosePasswordPolicy()
 
 	path := "/virtual/secret.txt"
 	original := []byte("top secret post-quantum payload")
@@ -141,7 +234,7 @@ func TestV1LifecycleAndTamperDetection(t *testing.T) {
 		t.Fatalf("expected AAD authentication failure on tampered salt")
 	}
 
-	// estore valid ciphertext and decrypt properly.
+	// Restore valid ciphertext and decrypt properly.
 	if err := store.WriteAtomic(path, cipherData, 0640); err != nil {
 		t.Fatalf("restore failed: %v", err)
 	}

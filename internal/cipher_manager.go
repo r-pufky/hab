@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -30,10 +32,66 @@ const (
 
 	maxKDFTime   uint32 = 10         // DoS prevention: max KDF time passes during decryption.
 	maxKDFMemory uint32 = 512 * 1024 // DoS prevention: max 512MiB memory during decryption.
-	minPassLen          = 16         // Minimum acceptable password length.
 )
 
-var ErrPassLen = errors.New("password too short")
+var (
+	ErrPassLength  = errors.New("password too short")
+	ErrPassNumbers = errors.New("not enough numbers in password")
+	ErrPassSpecial = errors.New("not enough special characters in password")
+	ErrPassNormal  = errors.New("not enough normal characters in password")
+)
+
+// PasswordPolicy defines the password policy to use for Argon2id.
+type PasswordPolicy struct {
+	MinLen     int // Minimum password length.
+	MinNumbers int // Minimum number characters.
+	MinSpecial int // Minimum special characters.
+	MinNormal  int // Minimum normal characters.
+}
+
+// DefaultPasswordPolicy returns minimum constraints for password.
+// https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#implement-proper-password-strength-controls
+func DefaultPasswordPolicy() PasswordPolicy {
+	return PasswordPolicy{
+		MinLen:     16,
+		MinNumbers: 1,
+		MinSpecial: 1,
+		MinNormal:  1,
+	}
+}
+
+// ValidatePassword raises error if password does not meet PasswordPolicy.
+func ValidatePassword(password []byte, policy PasswordPolicy) error {
+	if len(password) < policy.MinLen {
+		return fmt.Errorf("%w: required %d, got: %d", ErrPassLength, policy.MinLen, len(password))
+	}
+
+	var numbers, special, normal int
+	for len(password) > 0 {
+		r, size := utf8.DecodeRune(password)
+		switch {
+		case unicode.IsNumber(r):
+			numbers++
+		case unicode.IsLetter(r):
+			normal++
+		default:
+			special++
+		}
+		password = password[size:]
+	}
+
+	if numbers < policy.MinNumbers {
+		return fmt.Errorf("%w: required %d, got: %d", ErrPassNumbers, policy.MinNumbers, numbers)
+	}
+	if special < policy.MinSpecial {
+		return fmt.Errorf("%w: required %d, got: %d", ErrPassSpecial, policy.MinSpecial, special)
+	}
+	if normal < policy.MinNormal {
+		return fmt.Errorf("%w: required %d, got: %d", ErrPassNormal, policy.MinNormal, normal)
+	}
+
+	return nil
+}
 
 // KDFParams defines Argon2id cost settings.
 type KDFParams struct {
@@ -57,6 +115,7 @@ func DefaultKDFParams() KDFParams {
 type CipherManager struct {
 	Store  FileStore
 	Params KDFParams
+	Policy PasswordPolicy
 }
 
 // NewCipherManager creates a CipherManager using OSFileStore and
@@ -68,6 +127,7 @@ func NewCipherManager(store FileStore) *CipherManager {
 	return &CipherManager{
 		Store:  store,
 		Params: DefaultKDFParams(),
+		Policy: DefaultPasswordPolicy(),
 	}
 }
 
@@ -153,8 +213,8 @@ func (cm *CipherManager) IsEncrypted(filePath string) (bool, error) {
 // and replaces it atomically. The caller retains ownership of password and
 // should clear(password) when finished.
 func (cm *CipherManager) EncryptFileInPlace(filePath string, password []byte) error {
-	if len(password) < minPassLen {
-		return fmt.Errorf("%w: required %d, got: %d", ErrPassLen, minPassLen, len(password))
+	if err := ValidatePassword(password, cm.Policy); err != nil {
+		return err
 	}
 
 	if encrypted, err := cm.IsEncrypted(filePath); err == nil && encrypted {
@@ -206,8 +266,8 @@ func (cm *CipherManager) EncryptFileInPlace(filePath string, password []byte) er
 // it atomically. The caller retains ownership of password and should
 // clear(password) when finished.
 func (cm *CipherManager) DecryptFileInPlace(filePath string, password []byte) error {
-	if len(password) < minPassLen {
-		return fmt.Errorf("%w: required %d, got: %d", ErrPassLen, minPassLen, len(password))
+	if err := ValidatePassword(password, cm.Policy); err != nil {
+		return err
 	}
 
 	encrypted, err := cm.IsEncrypted(filePath)
