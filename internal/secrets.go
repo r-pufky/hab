@@ -2,6 +2,7 @@ package internal
 
 import (
 	"fmt"
+	"log/slog"
 	"path/filepath"
 
 	"github.com/BurntSushi/toml"
@@ -14,6 +15,7 @@ const (
 // SecretsManager provides encryption and loading of secret material.
 type SecretsManager struct {
 	SecretFile string
+	logger     *slog.Logger
 	Store      FileStore
 	cm         CipherManager
 	prompt     PromptProvider
@@ -39,6 +41,7 @@ func NewSecretsManager(store FileStore, configDir string) (*SecretsManager, erro
 		Store:      store,
 		cm:         *NewCipherManager(store),
 		prompt:     *NewPromptProvider(),
+		logger:     slog.Default(),
 	}, nil
 }
 
@@ -65,8 +68,7 @@ func (s *SecretsManager) Load() (map[string]any, error) {
 			return nil, err
 		}
 	} else {
-		// TODO fix logging when secrets manager more complete.
-		// slog.Warn("SECRETS FILE IS UNENCRYPTED. THIS MESSAGE CANNOT BE REMOVED.")
+		s.logger.Warn("NOT ENCRYPTED", "path", s.SecretFile)
 		if rawTOML, err = s.Store.ReadFile(s.SecretFile); err != nil {
 			return nil, err
 		}

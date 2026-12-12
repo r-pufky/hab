@@ -3,6 +3,7 @@ package internal
 import (
 	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"testing"
 )
@@ -16,6 +17,7 @@ func newTestSecretsManager(t *testing.T, configDir string, fn func(string) ([]by
 	if err != nil {
 		t.Fatalf("NewSecretsManager failed: %v", err)
 	}
+	sm.logger = slog.New(slog.DiscardHandler)
 	sm.cm.Params = fastTestParams()
 	sm.cm.Policy = loosePasswordPolicy()
 
