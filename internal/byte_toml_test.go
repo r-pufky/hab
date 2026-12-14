@@ -1,7 +1,9 @@
 package internal
 
 import (
+	"bytes"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -16,6 +18,73 @@ func parseFromMemStore(t *testing.T, store *MemFileStore, path string, content s
 	}
 	defer clear(raw)
 	return ParseByteTOML(raw)
+}
+
+func TestPrintSecretMap_Masked(t *testing.T) {
+	data := map[string]any{
+		"api_key": []byte("plain-123"),
+		"auth": map[string]any{
+			"token":  []byte("secret-999"),
+			"tokens": []any{[]byte("tok-a"), []byte("tok-b")},
+		},
+		"count": 42,
+	}
+
+	var buf bytes.Buffer
+	PrintSecretMap(&buf, "", data, false)
+	out := buf.String()
+
+	for _, want := range []string{
+		"api_key: <redacted>",
+		"auth.token: <redacted>",
+		"auth.tokens[0]: <redacted>",
+		"auth.tokens[1]: <redacted>",
+		"count: <redacted>",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected masked line %q, got:\n%s", want, out)
+		}
+	}
+
+	for _, leaked := range []string{"plain-123", "secret-999", "tok-a", "tok-b", "42", "[112 108 97"} {
+		if strings.Contains(out, leaked) {
+			t.Errorf("expected %q to be hidden when reveal=false, got:\n%s", leaked, out)
+		}
+	}
+}
+
+func TestPrintSecretMap_Revealed(t *testing.T) {
+	data := map[string]any{
+		"api_key": []byte("plain-123"),
+		"auth": map[string]any{
+			"token":  []byte("secret-999"),
+			"tokens": []any{[]byte("tok-a"), []byte("tok-b")},
+		},
+		"count": 42,
+	}
+
+	var buf bytes.Buffer
+	PrintSecretMap(&buf, "", data, true)
+	out := buf.String()
+
+	for _, want := range []string{
+		"api_key: plain-123",
+		"auth.token: secret-999",
+		"auth.tokens[0]: tok-a",
+		"auth.tokens[1]: tok-b",
+		"count: 42",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected revealed line %q, got:\n%s", want, out)
+		}
+	}
+
+	if strings.Contains(out, "<redacted>") {
+		t.Errorf("expected no <redacted> when reveal=true, got:\n%s", out)
+	}
+	if strings.Contains(out, "[112 108 97") {
+		t.Errorf("expected byte slice to render as string, got raw bytes in:\n%s", out)
+	}
 }
 
 // For full TOML tests see: https://github.com/toml-lang/toml-test

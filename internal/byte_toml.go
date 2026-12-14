@@ -13,8 +13,50 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"unicode/utf8"
 )
+
+// PrintSecretMap writes flattened key-value entries from ByteTOML. When
+// reveal is false, leaf values are masked as <redacted>; otherwise []byte
+// slices are converted to strings and other values are formatted with %v.
+func PrintSecretMap(w io.Writer, prefix string, m map[string]any, reveal bool) {
+	for k, v := range m {
+		key := k
+		if prefix != "" {
+			key = prefix + "." + k
+		}
+		printSecretValue(w, key, v, reveal)
+	}
+}
+
+// printSecretValue formats a single key-value entry from a parsed ByteTOML
+// structure and writes it to w. Nested maps and slices are formatted
+// recursively with dotted or indexed keys. When reveal is false, leaf values
+// are masked as <redacted>; otherwise []byte slices are converted to strings
+// and other values are formatted with %v.
+func printSecretValue(w io.Writer, key string, v any, reveal bool) {
+	switch val := v.(type) {
+	case map[string]any:
+		PrintSecretMap(w, key, val, reveal)
+	case []any:
+		for i, item := range val {
+			printSecretValue(w, fmt.Sprintf("%s[%d]", key, i), item, reveal)
+		}
+	case []byte:
+		if !reveal {
+			fmt.Fprintf(w, "%s: <redacted>\n", key)
+			return
+		}
+		fmt.Fprintf(w, "%s: %s\n", key, string(val))
+	default:
+		if !reveal {
+			fmt.Fprintf(w, "%s: <redacted>\n", key)
+			return
+		}
+		fmt.Fprintf(w, "%s: %v\n", key, val)
+	}
+}
 
 // ParseByteTOML parses a TOML v1.1.0 document containing string values into a
 // nested map structure where all leaf values are []byte slices.

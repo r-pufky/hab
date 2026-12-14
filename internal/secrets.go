@@ -66,7 +66,7 @@ func (s *SecretsManager) Load() (map[string]any, error) {
 			return nil, err
 		}
 	} else {
-		s.logger.Warn("NOT ENCRYPTED", "path", s.SecretFile)
+		s.logger.Warn("SECRETS NOT ENCRYPTED", "path", s.SecretFile)
 		if rawTOML, err = s.Store.ReadFile(s.SecretFile); err != nil {
 			return nil, err
 		}
@@ -75,10 +75,9 @@ func (s *SecretsManager) Load() (map[string]any, error) {
 	return ParseByteTOML(rawTOML)
 }
 
-// ChangePassword prompts for the current and new passwords, decrypts file in
-// memory and re-encrypts with a fresh salt and nonce, atomically replacing the
-// file.
-func (s *SecretsManager) ChangePassword() error {
+// Rotate prompts for the current and new passwords, decrypts file in memory
+// and re-encrypts with a fresh salt and nonce, atomically replacing the file.
+func (s *SecretsManager) Rotate() error {
 	encrypted, err := s.cm.IsEncrypted(s.SecretFile)
 	if err != nil {
 		return err

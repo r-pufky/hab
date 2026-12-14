@@ -193,7 +193,7 @@ func TestSecretsManager_Load(t *testing.T) {
 	})
 }
 
-func TestSecretsManager_ChangePassword(t *testing.T) {
+func TestSecretsManager_Rotate(t *testing.T) {
 	t.Run("success rotates password and salt", func(t *testing.T) {
 		oldPass := []byte("old-password-12345")
 		newPass := []byte("new-password-67890")
@@ -214,8 +214,8 @@ func TestSecretsManager_ChangePassword(t *testing.T) {
 		}
 		beforeBytes, _ := store.ReadFile(sm.SecretFile)
 
-		if err := sm.ChangePassword(); err != nil {
-			t.Fatalf("ChangePassword failed: %v", err)
+		if err := sm.Rotate(); err != nil {
+			t.Fatalf("Rotate failed: %v", err)
 		}
 
 		// Ciphertext/salt must change and permissions must be preserved.
@@ -253,7 +253,7 @@ func TestSecretsManager_ChangePassword(t *testing.T) {
 		sm, store := newTestSecretsManager(t, "", nil)
 		_ = store.WriteAtomic(sm.SecretFile, []byte("plain = true\n"), 0600)
 
-		if err := sm.ChangePassword(); !errors.Is(err, ErrNotEncrypted) {
+		if err := sm.Rotate(); !errors.Is(err, ErrNotEncrypted) {
 			t.Fatalf("expected ErrNotEncrypted, got %v", err)
 		}
 	})
@@ -268,7 +268,7 @@ func TestSecretsManager_ChangePassword(t *testing.T) {
 		_ = sm.cm.EncryptFileInPlace(sm.SecretFile, realOld)
 		beforeBytes, _ := store.ReadFile(sm.SecretFile)
 
-		if err := sm.ChangePassword(); err == nil {
+		if err := sm.Rotate(); err == nil {
 			t.Fatalf("expected error on wrong current password")
 		}
 		afterBytes, _ := store.ReadFile(sm.SecretFile)
@@ -293,7 +293,7 @@ func TestSecretsManager_ChangePassword(t *testing.T) {
 		_ = sm.cm.EncryptFileInPlace(sm.SecretFile, oldPass)
 		beforeBytes, _ := store.ReadFile(sm.SecretFile)
 
-		if err := sm.ChangePassword(); !errors.Is(err, ErrPassLength) {
+		if err := sm.Rotate(); !errors.Is(err, ErrPassLength) {
 			t.Fatalf("expected ErrPasswordTooShort, got %v", err)
 		}
 		afterBytes, _ := store.ReadFile(sm.SecretFile)
