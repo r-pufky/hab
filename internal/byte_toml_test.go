@@ -95,6 +95,8 @@ func TestParseByteTOML_AllValidSpecs(t *testing.T) {
 		"bare_KEY-09 = \"escapes: \\b\\e\\t\\n\\f\\r\\\"\\\\ hex: \\x00\\x41\\xe9 unicode: \\u0041 \\U0001F512\"\r\n" +
 		"\"quoted.key\\\"1\" = 'literal \\n \\t untouched'\n" +
 		"'single.quoted' = \"\"\n" +
+		"bool_true = true\n" +
+		"bool_false = false\n" +
 		"\n" +
 		"multiline_basic = \"\"\"\r\n" +
 		"line 1\n" +
@@ -110,12 +112,13 @@ func TestParseByteTOML_AllValidSpecs(t *testing.T) {
 		"a.b.c = \"dotted_leaf\"\n" +
 		"empty_array = []\n" +
 		"empty_inline = {}\n" +
-		"inline = { k1 = \"v1\", k2 = 'v2', sub = { inner = \"v3\" } } # single-line inline\n" +
+		"inline = { k1 = \"v1\", k2 = 'v2', flag = true, sub = { inner = \"v3\" } } # single-line inline\n" +
 		"\n" +
 		"multiline_inline = {\n" +
 		"  # TOML 1.1: comments, newlines, dotted keys, and trailing commas in inline tables\n" +
 		"  first = \"one\",\n" +
 		"  second = \"two\",\n" +
+		"  enabled = false,\n" +
 		"  nested.leaf = \"three\",\n" +
 		"}\n" +
 		"\n" +
@@ -127,7 +130,8 @@ func TestParseByteTOML_AllValidSpecs(t *testing.T) {
 		"multi_basic\"\"\",\n" +
 		"  '''multi_literal''',\n" +
 		"  [\"nested_elem\"],\n" +
-		"  { inline_in_arr = \"ok\", }, # trailing comma\n" +
+		"  { inline_in_arr = \"ok\", active = true, }, # trailing comma\n" +
+		"  false,\n" +
 		"]\n" +
 		"\n" +
 		"[table]\n" +
@@ -165,9 +169,22 @@ func TestParseByteTOML_AllValidSpecs(t *testing.T) {
 		}
 	}
 
+	assertBool := func(actual any, want bool) {
+		t.Helper()
+		b, ok := actual.(bool)
+		if !ok {
+			t.Fatalf("expected bool, got %T (%#v)", actual, actual)
+		}
+		if b != want {
+			t.Errorf("got %v, want %v", b, want)
+		}
+	}
+
 	assertBytes(got["bare_KEY-09"], "escapes: \b\x1b\t\n\f\r\"\\ hex: \x00Aé unicode: A 🔒")
 	assertBytes(got[`quoted.key"1`], `literal \n \t untouched`)
 	assertBytes(got["single.quoted"], "")
+	assertBool(got["bool_true"], true)
+	assertBool(got["bool_false"], false)
 	assertBytes(got["multiline_basic"], "line 1\nline 2 trimmed continuation\nextra quotes at end: \"\"")
 	assertBytes(got["multiline_literal"], "raw \\n \\t\nextra single quotes at end: ''")
 
@@ -187,18 +204,20 @@ func TestParseByteTOML_AllValidSpecs(t *testing.T) {
 	inline := got["inline"].(map[string]any)
 	assertBytes(inline["k1"], "v1")
 	assertBytes(inline["k2"], "v2")
+	assertBool(inline["flag"], true)
 	assertBytes(inline["sub"].(map[string]any)["inner"], "v3")
 
 	// TOML v1.1.0 multiline inline table.
 	mlInline := got["multiline_inline"].(map[string]any)
 	assertBytes(mlInline["first"], "one")
 	assertBytes(mlInline["second"], "two")
+	assertBool(mlInline["enabled"], false)
 	assertBytes(mlInline["nested"].(map[string]any)["leaf"], "three")
 
 	// Mixed array.
 	arr := got["mixed_array"].([]any)
-	if len(arr) != 6 {
-		t.Fatalf("expected 6 elements in mixed_array, got %d", len(arr))
+	if len(arr) != 7 {
+		t.Fatalf("expected 7 elements in mixed_array, got %d", len(arr))
 	}
 	assertBytes(arr[0], "basic")
 	assertBytes(arr[1], "literal")
@@ -206,6 +225,8 @@ func TestParseByteTOML_AllValidSpecs(t *testing.T) {
 	assertBytes(arr[3], "multi_literal")
 	assertBytes(arr[4].([]any)[0], "nested_elem")
 	assertBytes(arr[5].(map[string]any)["inline_in_arr"], "ok")
+	assertBool(arr[5].(map[string]any)["active"], true)
+	assertBool(arr[6], false)
 
 	// Standard tables.
 	tbl := got["table"].(map[string]any)
@@ -288,11 +309,17 @@ func TestParseByteTOML_ErrorPaths(t *testing.T) {
 		{"extend_inline_nested_via_header", "a = { b = { c = \"1\" } }\n[a.b]\nd = \"2\""},
 		{"extend_inline_via_array_table", "a = { b = \"1\" }\n[[a.c]]\nd = \"2\""},
 
-		// Unsupported non-string TOML value types.
+		// Unsupported non-string / non-bool TOML value types.
 		{"integer_value", `port = 8080`},
 		{"float_value", `ratio = 3.14`},
-		{"boolean_value", `debug = true`},
 		{"datetime_value", `created = 2026-01-01T00:00:00Z`},
+
+		// Invalid boolean literals.
+		{"uppercase_true", `flag = True`},
+		{"uppercase_false", `flag = False`},
+		{"boolean_with_trailing_digits", `flag = true1`},
+		{"boolean_with_underscore_suffix", `flag = false_val`},
+		{"truncated_bool", `flag = tru`},
 
 		// Basic & multiline basic string errors.
 		{"unterminated_basic_string", `a = "hello`},
@@ -324,7 +351,7 @@ func TestParseByteTOML_ErrorPaths(t *testing.T) {
 		{"invalid_value_in_array", `a = ["secret_1", 999]`},
 		{"unterminated_inline_table", `a = { k = "secret_1"`},
 		{"missing_comma_in_inline_table", `a = { k1 = "secret_1" k2 = "secret_2" }`},
-		{"invalid_value_in_inline_table", `a = { k1 = "secret_1", k2 = false }`},
+		{"invalid_value_in_inline_table", `a = { k1 = "secret_1", k2 = 999 }`},
 	}
 
 	for _, tc := range errorCases {
@@ -343,8 +370,9 @@ func TestClearByteTOML_ZeroesAllBuffers(t *testing.T) {
 
 	doc := `
 root_secret = "top_secret_value"
-arr_secrets = ["arr_item_1", ["nested_arr_item"]]
-inline_secret = { inner = "inline_secret_value" }
+enabled = true
+arr_secrets = ["arr_item_1", ["nested_arr_item"], false]
+inline_secret = { inner = "inline_secret_value", active = true }
 
 [section]
 sec_secret = "section_secret_value"

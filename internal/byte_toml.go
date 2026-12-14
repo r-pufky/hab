@@ -560,7 +560,7 @@ func isBareKeyChar(c byte) bool {
 }
 
 // parseValue parses a TOML value restricted to basic strings, literal strings,
-// arrays, or inline tables.
+// arrays, inline tables, or booleans.
 func (p *tomlParser) parseValue() (any, error) {
 	switch p.peek() {
 	case '"':
@@ -573,13 +573,33 @@ func (p *tomlParser) parseValue() (any, error) {
 			return p.parseLiteralString(true)
 		}
 		return p.parseLiteralString(false)
+	case 't', 'f':
+		return p.parseBool()
 	case '[':
 		return p.parseArray()
 	case '{':
 		return p.parseInlineTable()
 	default:
-		return nil, p.errorf("unsupported value (only strings, arrays, and tables are allowed)")
+		return nil, p.errorf("unsupported value (only strings, booleans, arrays, and tables are allowed)")
 	}
+}
+
+// parseBool parses a TOML boolean literal ("true" or "false") and ensures it
+// is not followed by additional bare-key characters.
+func (p *tomlParser) parseBool() (bool, error) {
+	if p.pos+4 <= len(p.src) && string(p.src[p.pos:p.pos+4]) == "true" {
+		if !isBareKeyChar(p.peekAt(4)) {
+			p.pos += 4
+			return true, nil
+		}
+	}
+	if p.pos+5 <= len(p.src) && string(p.src[p.pos:p.pos+5]) == "false" {
+		if !isBareKeyChar(p.peekAt(5)) {
+			p.pos += 5
+			return false, nil
+		}
+	}
+	return false, p.errorf("invalid boolean literal")
 }
 
 // parseArray parses a TOML array ([ ... ]) supporting multi-line formatting,

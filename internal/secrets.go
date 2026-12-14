@@ -1,6 +1,8 @@
 package internal
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -9,6 +11,30 @@ import (
 const (
 	secretsFileName = "secrets.toml"
 )
+
+// PVEAuth provides credentials for PVE API. The caller retains ownership of
+// password and totp_secret and should call PVEAuth.Clear() when finished.
+type PVEAuth struct {
+	username    string
+	password    []byte
+	realm       string
+	endpoint    string
+	totp_secret []byte
+	tls_verify  bool
+	totp_enable bool
+}
+
+// Clear zeroes sensitive []byte fields and drops slice references.
+func (a *PVEAuth) Clear() {
+	if a == nil {
+		return
+	}
+	clear(a.password)
+	a.password = nil
+
+	clear(a.totp_secret)
+	a.totp_secret = nil
+}
 
 // SecretsManager provides encryption and loading of secret material.
 type SecretsManager struct {
@@ -152,4 +178,80 @@ func (s *SecretsManager) Decrypt() error {
 	defer clear(pw)
 
 	return s.cm.DecryptFileInPlace(s.SecretFile, pw)
+}
+
+// ParsePVEAuth loads authentication credentials from secrets store.
+func (s *SecretsManager) ParsePVEAuth() (*PVEAuth, error) {
+	parsed, err := s.Load()
+	if err != nil {
+		return nil, err
+	}
+	defer ClearByteTOML(parsed)
+
+	var auth PVEAuth
+
+	if v, ok := parsed["username"]; ok {
+		s, ok := v.([]byte)
+		if !ok {
+			auth.Clear()
+			return nil, errors.New("username must be a string")
+		}
+		auth.username = string(s)
+	}
+
+	if v, ok := parsed["password"]; ok {
+		b, ok := v.([]byte)
+		if !ok {
+			auth.Clear()
+			return nil, errors.New("password must be a string")
+		}
+		auth.password = bytes.Clone(b)
+	}
+
+	if v, ok := parsed["realm"]; ok {
+		s, ok := v.([]byte)
+		if !ok {
+			auth.Clear()
+			return nil, errors.New("realm must be a string")
+		}
+		auth.realm = string(s)
+	}
+
+	if v, ok := parsed["endpoint"]; ok {
+		s, ok := v.([]byte)
+		if !ok {
+			auth.Clear()
+			return nil, errors.New("endpoint must be a string")
+		}
+		auth.endpoint = string(s)
+	}
+
+	if v, ok := parsed["totp_secret"]; ok {
+		b, ok := v.([]byte)
+		if !ok {
+			auth.Clear()
+			return nil, errors.New("totp_secret must be a string")
+		}
+		auth.totp_secret = bytes.Clone(b)
+	}
+
+	if v, ok := parsed["tls_verify"]; ok {
+		flag, ok := v.(bool)
+		if !ok {
+			auth.Clear()
+			return nil, errors.New("tls_verify must be a bool")
+		}
+		auth.tls_verify = flag
+	}
+
+	if v, ok := parsed["totp_enable"]; ok {
+		flag, ok := v.(bool)
+		if !ok {
+			auth.Clear()
+			return nil, errors.New("totp_enable must be a bool")
+		}
+		auth.totp_enable = flag
+	}
+
+	return &auth, nil
 }

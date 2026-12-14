@@ -4,7 +4,7 @@
 *.dll
 *.so
 *.dylib
-hab
+/hab
 
 # Test binary, built with `go test -c`
 *.test

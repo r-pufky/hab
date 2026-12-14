@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -35,6 +36,14 @@ func newTestSecretsManager(t *testing.T, configDir string, fn func(string) ([]by
 	}
 
 	return sm, store
+}
+
+func writeTestTOML(t *testing.T, store *MemFileStore, configDir, filename, content string) {
+	t.Helper()
+	fullPath := filepath.Join(configDir, filename)
+	if err := store.WriteAtomic(fullPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("setup store.WriteFile(%q) failed: %v", fullPath, err)
+	}
 }
 
 func TestNewSecretsManager(t *testing.T) {
@@ -390,4 +399,187 @@ func TestSecretsManager_EncryptAndDecrypt(t *testing.T) {
 			t.Fatalf("Decrypt: expected %v, got %v", promptErr, err)
 		}
 	})
+}
+
+func TestParsePVEAuth_ValidFullPayload(t *testing.T) {
+	configDir := "/etc/app/secrets"
+	sm, store := newTestSecretsManager(t, configDir, nil)
+
+	writeTestTOML(t, store, configDir, "secrets.toml", `
+username = "root@pam"
+password = "super-secret-pass"
+realm = "pam"
+endpoint = "https://pve.example.com:8006"
+totp_secret = "JBSWY3DPEHPK3PXP"
+tls_verify = true
+totp_enable = true
+`)
+
+	auth, err := sm.ParsePVEAuth()
+	if err != nil {
+		t.Fatalf("ParsePVEAuth() unexpected error: %v", err)
+	}
+
+	if auth.username != "root@pam" {
+		t.Errorf("username = %q, want %q", auth.username, "root@pam")
+	}
+	if !bytes.Equal(auth.password, []byte("super-secret-pass")) {
+		t.Errorf("password = %q, want %q", auth.password, "super-secret-pass")
+	}
+	if auth.realm != "pam" {
+		t.Errorf("realm = %q, want %q", auth.realm, "pam")
+	}
+	if auth.endpoint != "https://pve.example.com:8006" {
+		t.Errorf("endpoint = %q, want %q", auth.endpoint, "https://pve.example.com:8006")
+	}
+	if !bytes.Equal(auth.totp_secret, []byte("JBSWY3DPEHPK3PXP")) {
+		t.Errorf("totp_secret = %q, want %q", auth.totp_secret, "JBSWY3DPEHPK3PXP")
+	}
+	if !auth.tls_verify {
+		t.Errorf("tls_verify = false, want true")
+	}
+	if !auth.totp_enable {
+		t.Errorf("totp_enable = false, want true")
+	}
+}
+
+func TestParsePVEAuth_OptionalFieldsDefaultToZero(t *testing.T) {
+	configDir := "/etc/app/secrets"
+	sm, store := newTestSecretsManager(t, configDir, nil)
+
+	writeTestTOML(t, store, configDir, "secrets.toml", `
+username = "admin"
+password = "pw"
+`)
+
+	auth, err := sm.ParsePVEAuth()
+	if err != nil {
+		t.Fatalf("ParsePVEAuth() unexpected error: %v", err)
+	}
+	defer auth.Clear()
+
+	if auth.realm != "" {
+		t.Errorf("realm = %q, want empty", auth.realm)
+	}
+	if auth.endpoint != "" {
+		t.Errorf("endpoint = %q, want empty", auth.endpoint)
+	}
+	if auth.totp_secret != nil {
+		t.Errorf("totp_secret = %v, want nil", auth.totp_secret)
+	}
+	if auth.tls_verify {
+		t.Errorf("tls_verify = true, want false")
+	}
+	if auth.totp_enable {
+		t.Errorf("totp_enable = true, want false")
+	}
+}
+
+func TestParsePVEAuth_LoadError(t *testing.T) {
+	configDir := "/etc/app/secrets"
+	sm, _ := newTestSecretsManager(t, configDir, nil)
+
+	auth, err := sm.ParsePVEAuth()
+	if err == nil {
+		if auth != nil {
+			auth.Clear()
+		}
+		t.Fatal("ParsePVEAuth() expected error when config is missing, got nil")
+	}
+	if auth != nil {
+		auth.Clear()
+		t.Errorf("ParsePVEAuth() auth = %+v, want nil on error", auth)
+	}
+}
+
+func TestParsePVEAuth_InvalidFieldTypes(t *testing.T) {
+	tests := []struct {
+		name    string
+		tomlDoc string
+		wantErr string
+	}{
+		{
+			name:    "username is bool",
+			tomlDoc: "username = true\n",
+			wantErr: "username must be a string",
+		},
+		{
+			name:    "realm is int",
+			tomlDoc: "realm = 42\n",
+			wantErr: "realm must be a string",
+		},
+		{
+			name:    "endpoint is bool",
+			tomlDoc: "endpoint = false\n",
+			wantErr: "endpoint must be a string",
+		},
+		{
+			name:    "tls_verify is string",
+			tomlDoc: "tls_verify = \"yes\"\n",
+			wantErr: "tls_verify must be a bool",
+		},
+		{
+			name:    "totp_enable is string",
+			tomlDoc: "totp_enable = \"no\"\n",
+			wantErr: "totp_enable must be a bool",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			configDir := "/etc/app/secrets"
+			sm, store := newTestSecretsManager(t, configDir, nil)
+			writeTestTOML(t, store, configDir, "secrets.toml", tc.tomlDoc)
+
+			auth, err := sm.ParsePVEAuth()
+			if err == nil {
+				if auth != nil {
+					auth.Clear()
+				}
+				t.Fatalf("ParsePVEAuth() expected error containing %q, got nil", tc.wantErr)
+			}
+			if auth != nil {
+				auth.Clear()
+				t.Errorf("ParsePVEAuth() auth = %+v, want nil on error", auth)
+			}
+		})
+	}
+}
+
+func TestPVEAuth_ClearWipesBytesAndIsIdempotent(t *testing.T) {
+	pass := []byte("top-secret-password")
+	totp := []byte("top-secret-totp")
+
+	passAlias := pass
+	totpAlias := totp
+
+	auth := &PVEAuth{
+		username:    "root@pam",
+		password:    pass,
+		realm:       "pam",
+		endpoint:    "https://pve.example.com:8006",
+		totp_secret: totp,
+		tls_verify:  true,
+		totp_enable: true,
+	}
+
+	auth.Clear()
+
+	if auth.password != nil || auth.totp_secret != nil {
+		t.Fatalf("expected nil slices after Clear(), got password=%v totp_secret=%v", auth.password, auth.totp_secret)
+	}
+	for i, b := range passAlias {
+		if b != 0 {
+			t.Fatalf("passAlias[%d] = %#x, want 0x00", i, b)
+		}
+	}
+	for i, b := range totpAlias {
+		if b != 0 {
+			t.Fatalf("totpAlias[%d] = %#x, want 0x00", i, b)
+		}
+	}
+
+	auth.Clear()
+	var nilAuth *PVEAuth
+	nilAuth.Clear()
 }
