@@ -117,8 +117,13 @@ func TestSecretsManager_Load(t *testing.T) {
 		if prompted {
 			t.Fatalf("expected prompt not to be called for unencrypted file")
 		}
-		if secrets["api_key"] != "plain-123" {
-			t.Fatalf("got api_key=%v, want plain-123", secrets["api_key"])
+
+		gotAPIKey, ok := secrets["api_key"].([]byte)
+		if !ok {
+			t.Fatalf("expected []byte for api_key, got %T", secrets["api_key"])
+		}
+		if string(gotAPIKey) != "plain-123" {
+			t.Fatalf("got api_key=%q, want plain-123", gotAPIKey)
 		}
 	})
 
@@ -137,8 +142,13 @@ func TestSecretsManager_Load(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if secrets["token"] != "secret-999" {
-			t.Fatalf("got token=%v, want secret-999", secrets["token"])
+
+		gotAPIKey, ok := secrets["token"].([]byte)
+		if !ok {
+			t.Fatalf("expected []byte for api_key, got %T", secrets["api_key"])
+		}
+		if string(gotAPIKey) != "secret-999" {
+			t.Fatalf("got api_key=%q, want secret-999", gotAPIKey)
 		}
 
 		if enc, _ := sm.cm.IsEncrypted(sm.SecretFile); !enc {
@@ -229,8 +239,13 @@ func TestSecretsManager_ChangePassword(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Load with new password failed: %v", err)
 		}
-		if secrets["api_key"] != "rotate-me-123" {
-			t.Fatalf("got api_key=%v, want rotate-me-123", secrets["api_key"])
+
+		gotToken, ok := secrets["api_key"].([]byte)
+		if !ok {
+			t.Fatalf("expected []byte for token, got %T", secrets["api_key"])
+		}
+		if !bytes.Equal(gotToken, []byte("rotate-me-123")) {
+			t.Fatalf("got api_key=%q, want rotate-me-123", gotToken)
 		}
 	})
 

@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
-
-	"github.com/BurntSushi/toml"
 )
 
 const (
@@ -47,7 +45,7 @@ func NewSecretsManager(store FileStore, configDir string) (*SecretsManager, erro
 
 // Load returns map containing data from TOML file. File decrypted if needed,
 // Unencrypted files will always log a warning. The caller retains ownership of
-// map and should clear() when finished.
+// map and should call ClearByteTOML(map) when finished.
 func (s *SecretsManager) Load() (map[string]any, error) {
 	encrypted, err := s.cm.IsEncrypted(s.SecretFile)
 	if err != nil {
@@ -74,27 +72,7 @@ func (s *SecretsManager) Load() (map[string]any, error) {
 		}
 	}
 
-	// TODO - strings are on the heap and immutable, need to find a better way to
-	// ensure this is wiped (after secrets working).
-
-	// Access top-level dynamic values using type assertions
-	// if title, ok := data["title"].(string); ok {
-	// 	fmt.Println("Title:", title)
-	// }
-
-	// Access nested TOML tables (e.g., [database])
-	//if db, ok := data["database"].(map[string]any); ok {
-	//	if port, ok := db["port"].(int64); ok { // Note: TOML integers decode as int64
-	//		fmt.Println("Database Port:", port)
-	//	}
-	//}
-
-	var secrets map[string]any
-	if err := toml.Unmarshal(rawTOML, &secrets); err != nil {
-		return nil, err
-	}
-
-	return secrets, nil
+	return ParseByteTOML(rawTOML)
 }
 
 // ChangePassword prompts for the current and new passwords, decrypts file in
